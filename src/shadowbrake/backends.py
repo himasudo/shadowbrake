@@ -43,6 +43,10 @@ class KillSwitchBackend(Protocol):
 
     Implementations should make trip() durable and visible to every replica.
     An exception raised by is_active() is treated as an active kill switch.
+
+    Backends may optionally implement ``read_state() -> tuple[str | None, str | None]``
+    returning ``(reason, tripped_at)`` so every replica reports the current
+    reason and timestamp rather than only the replica that called ``trip()``.
     """
 
     def is_active(self) -> bool: ...

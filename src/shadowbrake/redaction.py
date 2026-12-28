@@ -77,6 +77,17 @@ _SENSITIVE_SUFFIXES = (
     "cardnumber",
     "authorization",
 )
+_NON_SENSITIVE_KEYS = frozenset(
+    {
+        "continuationtoken",
+        "cursortoken",
+        "nextpagetoken",
+        "pagetoken",
+        "previouspagetoken",
+        "prevpagetoken",
+        "synctoken",
+    }
+)
 _NON_ALNUM = re.compile(r"[^a-z0-9]")
 _INLINE_SECRET = re.compile(
     r"(?i)(\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|"
@@ -87,6 +98,8 @@ _INLINE_SECRET = re.compile(
 def is_sensitive_key(key: str) -> bool:
     """Return True when a field name conventionally holds a secret."""
     norm = _NON_ALNUM.sub("", key.lower())
+    if norm in _NON_SENSITIVE_KEYS:
+        return False
     return norm in SENSITIVE_KEYS or norm.endswith(_SENSITIVE_SUFFIXES)
 
 

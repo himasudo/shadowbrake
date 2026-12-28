@@ -340,11 +340,11 @@ def test_callable_shapes(paths: Paths) -> None:
     full = h.tool(mode="write")(add)
     assert shadow_of(full(a=1)).arguments == {"a": 1, "b": 5, "rest": [], "flag": False}
 
-    class Callable_:
+    class CallableTool:
         def __call__(self, x: int) -> int:
             return x
 
-    assert shadow_of(h.tool(mode="write")(Callable_())(4)).tool == "Callable_"
+    assert shadow_of(h.tool(mode="write")(CallableTool())(4)).tool == "CallableTool"
     assert _bound_arguments(len, (), {}) == {}
 
 

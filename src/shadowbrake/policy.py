@@ -6,11 +6,13 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import datetime as dt
 import enum
 import hashlib
 import inspect
 import json
 import math
+import numbers
 import os
 import re
 import threading
@@ -19,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 from ._serialize import MAX_DEPTH, json_safe
@@ -167,6 +169,7 @@ class _RunState:
     calls: dict[str, int] = field(default_factory=dict)
     identical: dict[str, int] = field(default_factory=dict)
     run_spend_usd: float = 0.0
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -188,8 +191,25 @@ def _key_name(key: Any) -> Any:
     return key.value if isinstance(key, enum.Enum) else key
 
 
+_LEAF_TYPES = (
+    str,
+    bytes,
+    bytearray,
+    memoryview,
+    numbers.Number,
+    type(None),
+    enum.Enum,
+    dt.date,
+    dt.time,
+    dt.timedelta,
+    uuid.UUID,
+    PurePath,
+    re.Pattern,
+)
+
+
 def _children(value: Any) -> tuple[list[tuple[Any, Any]], list[Any]]:
-    """Return (named fields, positional items) of a container."""
+    """Return (named fields, positional items) of a container or object."""
     if isinstance(value, Mapping):
         return list(value.items()), []
     if isinstance(value, tuple) and hasattr(value, "_asdict"):
@@ -198,17 +218,22 @@ def _children(value: Any) -> tuple[list[tuple[Any, Any]], list[Any]]:
         return [], list(value)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return [(f.name, getattr(value, f.name, None)) for f in dataclasses.fields(value)], []
-    cls: Any = type(value)
-    if cls.__repr__ is object.__repr__:
-        state = getattr(value, "__dict__", None)
-        fields: list[tuple[Any, Any]] = list(state.items()) if isinstance(state, dict) else []
-        for klass in cls.__mro__:
-            slots = klass.__dict__.get("__slots__", ())
-            for slot in (slots,) if isinstance(slots, str) else slots:
-                if slot not in ("__dict__", "__weakref__") and hasattr(value, slot):
-                    fields.append((slot, getattr(value, slot)))
-        return fields, []
-    return [], []
+    if isinstance(value, type) or inspect.isroutine(value) or inspect.ismodule(value):
+        return [], []
+    state = getattr(value, "__dict__", None)
+    fields: list[tuple[Any, Any]] = list(state.items()) if isinstance(state, dict) else []
+    seen_names = {k for k, _ in fields}
+    for klass in type(value).__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        for slot in (slots,) if isinstance(slots, str) else slots:
+            if (
+                slot not in ("__dict__", "__weakref__")
+                and slot not in seen_names
+                and hasattr(value, slot)
+            ):
+                fields.append((slot, getattr(value, slot)))
+                seen_names.add(slot)
+    return fields, []
 
 
 def _find_denied(named: dict[str, Any], deny: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
@@ -217,7 +242,7 @@ def _find_denied(named: dict[str, Any], deny: Mapping[str, Any]) -> Iterator[tup
     seen: set[int] = set()
     while stack:
         node, depth = stack.pop()
-        if isinstance(node, (str, bytes, int, float, type(None))) or id(node) in seen:
+        if isinstance(node, _LEAF_TYPES) or id(node) in seen:
             continue
         seen.add(id(node))
         fields, items = _children(node)
@@ -487,13 +512,14 @@ class PolicyEngine:
         """Add cost_usd to the run total and optionally the daily ledger."""
         _check_limit("cost_usd", cost_usd)
         cost = float(cost_usd or 0.0)
-        with self._lock:
-            if counts_toward_daily and cost and not self._charge_daily(cost, None):
-                raise _LedgerError("daily ledger refused the charge")
-            self._state.run_spend_usd += cost
+        if counts_toward_daily and cost and not self._charge_daily(cost, None):
+            raise _LedgerError("daily ledger refused the charge")
+        state = self._state
+        with state.lock:
+            state.run_spend_usd += cost
 
-    def _run_violation(self, cost: float) -> list[tuple[str, str]]:
-        projected = self.run_spend_usd + cost
+    def _run_violation(self, cost: float, state: _RunState) -> list[tuple[str, str]]:
+        projected = state.run_spend_usd + cost
         if self.spend_ceiling_usd is not None and projected > self.spend_ceiling_usd + _EPSILON:
             return [
                 (
@@ -521,9 +547,6 @@ class PolicyEngine:
                 )
             ]
         return []
-
-    def _spend_violations(self, cost: float) -> list[tuple[str, str]]:
-        return self._run_violation(cost) + self._daily_violation(cost)
 
     def evaluate(
         self,
@@ -561,12 +584,13 @@ class PolicyEngine:
             json.dumps([tool, safe], sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
 
-        with self._lock:
+        state = self._state
+        with state.lock:
             # Count this attempt before deciding, so a loop cannot slip past the cap.
-            state = self._state
             calls = state.calls[tool] = state.calls.get(tool, 0) + 1
             repeats = state.identical[fp] = state.identical.get(fp, 0) + 1
-            spend = self._spend_violations(cost)
+            spend = self._run_violation(cost, state)
+        spend += self._daily_violation(cost)
 
         max_calls = tp.max_calls if tp.max_calls is not None else self.max_calls_per_tool
         if max_calls is not None and calls > max_calls:
@@ -746,32 +770,45 @@ class PolicyEngine:
         if not decision.allowed:
             return decision
         cost = float(cost_usd or 0.0)
-        with self._lock:
-            state = self._state
-            spend = self._run_violation(cost)
-            charge = counts_toward_daily and cost > 0
-            if spend or not charge:
-                spend += self._daily_violation(cost)
-            if not spend and charge:
-                try:
-                    if not self._charge_daily(cost, self.daily_spend_ceiling_usd):
-                        spend = self._daily_violation(cost) or [
-                            ("daily_spend_ceiling", "daily spend ceiling exceeded")
-                        ]
-                except _LedgerError as exc:
-                    rule = (
-                        "daily_spend_ceiling"
-                        if self.daily_spend_ceiling_usd is not None
-                        else "daily_ledger"
-                    )
-                    return PolicyDecision(allowed=False, reasons=[str(exc)], rules=[rule])
-            if spend:
-                return PolicyDecision(
-                    allowed=False,
-                    reasons=[reason for _, reason in spend],
-                    rules=[rule for rule, _ in spend],
+        state = self._state
+        with state.lock:
+            spend = self._run_violation(cost, state)
+            reserved = not spend
+            if reserved:
+                state.run_spend_usd += cost
+
+        def rollback() -> None:
+            if reserved and cost:
+                with state.lock:
+                    state.run_spend_usd = max(0.0, state.run_spend_usd - cost)
+
+        charge = counts_toward_daily and cost > 0
+        if spend or not charge:
+            daily = self._daily_violation(cost)
+            if daily:
+                rollback()
+            spend += daily
+        else:
+            try:
+                if not self._charge_daily(cost, self.daily_spend_ceiling_usd):
+                    rollback()
+                    spend = self._daily_violation(cost) or [
+                        ("daily_spend_ceiling", "daily spend ceiling exceeded")
+                    ]
+            except _LedgerError as exc:
+                rollback()
+                rule = (
+                    "daily_spend_ceiling"
+                    if self.daily_spend_ceiling_usd is not None
+                    else "daily_ledger"
                 )
-            state.run_spend_usd += cost
+                return PolicyDecision(allowed=False, reasons=[str(exc)], rules=[rule])
+        if spend:
+            return PolicyDecision(
+                allowed=False,
+                reasons=[reason for _, reason in spend],
+                rules=[rule for rule, _ in spend],
+            )
         return decision
 
 

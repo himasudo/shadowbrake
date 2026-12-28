@@ -104,17 +104,32 @@ class KillSwitch:
             # Fail closed when the backend cannot be inspected.
             backend_active = True
             failure = f"kill switch backend unavailable: {type(exc).__name__}"
+        if not backend_active:
+            with self._lock:
+                self._backend_reason = None
         env_active = _truthy(os.environ.get(self.env_var))
         reason: str | None = None
         tripped_at: str | None = None
         sources: list[str] = []
         if backend_active:
-            if self._file is not None and failure is None:
-                sources.append("file")
-                reason, tripped_at = self._file.read_state()
+            sources.append("file" if self._file is not None and failure is None else "backend")
+            if failure is not None:
+                reason = failure
             else:
-                sources.append("backend")
-                reason = failure or backend_reason or "kill switch backend active"
+                reader = getattr(self.backend, "read_state", None)
+                state_reason: Any = None
+                state_at: Any = None
+                if callable(reader):
+                    try:
+                        state_reason, state_at = reader()
+                    except Exception:
+                        state_reason, state_at = None, None
+                reason = (
+                    state_reason
+                    if isinstance(state_reason, str) and state_reason
+                    else (backend_reason or "kill switch backend active")
+                )
+                tripped_at = state_at if isinstance(state_at, str) else None
         if env_active:
             sources.append("env")
             reason = reason or f"{self.env_var} is set"

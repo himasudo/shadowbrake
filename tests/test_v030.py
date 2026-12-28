@@ -845,7 +845,9 @@ def test_mcp_sampling(paths: Paths) -> None:
 
     proxy.mode = "live"
     proxy._handle_server_message(sample, client)
-    assert len(sink.rows) == 1
+    assert len(sink.rows) == 2
+    assert sink.rows[-1]["outcome"] == "sampling_observed"
+    assert sink.rows[-1]["harness_mode"] == "live"
 
     proxy.kill_switch.trip("halt")
     client2 = io.BytesIO()

@@ -169,8 +169,8 @@ async with harness.run():
 - identical-argument retry loops
 - USD spend ceiling per run
 - global daily USD spend ceiling (UTC days, persisted ledger shared safely across processes)
-- argument allowlists (a missing allowlisted argument blocks the call) and denylists (searched recursively through dicts, lists, tuples, and dataclasses). Matching is type-aware, so `True` never matches `1`.
-- PII and secrets: email, card numbers (network prefix, length, and Luhn check), SSN, JWTs, AWS, Stripe, GitHub, Slack, Google and `sk-` style keys, bearer tokens, private keys, inline `password=...` secrets, and non-empty values under sensitive keys such as `api_key`, `password`, `authorization`, `token`, and `secret`
+- argument allowlists (a missing allowlisted argument blocks the call; put tool-specific allowlists in `ToolPolicy`) and denylists (searched recursively through dicts, lists, tuples, dataclasses, and custom objects such as Pydantic or attrs models). Matching is type-aware, so `True` never matches `1`.
+- PII and secrets: email, card numbers (network prefix, length, and Luhn check), SSN, JWTs, AWS, Stripe, GitHub, Slack, Google and `sk-` style keys, bearer tokens, private keys, inline `password=...` secrets, and non-empty values under sensitive keys such as `api_key`, `password`, `authorization`, `token`, and `secret` (excluding common pagination keys like `page_token` unless their value matches a secret pattern)
 - custom `blocked_patterns` regular expressions
 - custom validator functions
 - `on_write_attempt` approval hook for human-in-the-loop escalation (bypassed in `live`)
@@ -262,7 +262,7 @@ harness = Harness(
 )
 ```
 
-You can also pass them to the individual classes: `KillSwitch(backend=...)`, `PolicyEngine(spend_ledger=...)`, and `AuditLog(sink=...)`. `reserve` must be atomic and return `True` when the amount was recorded. Backend errors fail closed. Records sent to a custom audit sink are hash-chained within each process.
+You can also pass them to the individual classes: `KillSwitch(backend=...)`, `PolicyEngine(spend_ledger=...)`, and `AuditLog(sink=...)`. A `KillSwitchBackend` may optionally implement `read_state() -> tuple[str | None, str | None]` returning `(reason, tripped_at)` so every replica reports the current reason and timestamp. `reserve` must be atomic and return `True` when the amount was recorded. Backend errors fail closed. Records sent to a custom audit sink are hash-chained within each process.
 
 ## MCP stdio wrapper
 
@@ -272,7 +272,7 @@ Wrap any MCP server command. Write tools are intercepted in shadow mode. Classif
 shadowbrake mcp-wrap --write-tools refund_order,send_email -- python my_mcp_server.py
 ```
 
-The proxy speaks newline-delimited JSON-RPC and Content-Length framing over stdio, including JSON-RPC batch arrays. It forwards reads and protocol messages, and answers shadowed writes with a structured result that says the call was intercepted. Server-to-client `sampling/createMessage` requests are rejected while the kill switch is active and recorded in the audit log in shadow mode. HTTP and SSE transports are not supported.
+The proxy speaks newline-delimited JSON-RPC and Content-Length framing over stdio, including JSON-RPC batch arrays in both directions. It forwards reads and protocol messages, and answers shadowed writes with a structured result that says the call was intercepted. Server-to-client `sampling/createMessage` requests are rejected while the kill switch is active and recorded in the audit log in every mode. HTTP and SSE transports are not supported.
 
 The proxy exits when the client closes stdin or the server exits. On SIGTERM it shuts down the server's process group and exits with code 143.
 

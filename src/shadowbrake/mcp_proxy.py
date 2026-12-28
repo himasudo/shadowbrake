@@ -455,30 +455,16 @@ class MCPShadowProxy:
                     _error_response(msg["id"], f"Kill switch is active: {reason}"),
                 )
             return False
-        if self.mode == "shadow":
-            self._log(**base, outcome="sampling_observed")
+        self._log(**base, outcome="sampling_observed")
         return True
 
-    def _handle_server_message(self, msg: Any, client_out: IO[bytes]) -> None:
-        if isinstance(msg, list):
-            kept = [
-                item
-                for item in msg
-                if not (
-                    isinstance(item, dict)
-                    and item.get("method") == "sampling/createMessage"
-                    and not self._sampling_allowed(item)
-                )
-            ]
-            if kept:
-                _write_message(client_out, kept, self._client_framing, self._out_lock)
-            return
+    def _process_server_item(self, msg: Any) -> bool:
         if (
             isinstance(msg, dict)
             and msg.get("method") == "sampling/createMessage"
             and not self._sampling_allowed(msg)
         ):
-            return
+            return False
         if isinstance(msg, dict) and "method" not in msg and "id" in msg:
             req_id = msg["id"]
             meta = None
@@ -499,8 +485,17 @@ class MCPShadowProxy:
                         batch.replies[index] = msg
                         batch.waiting -= 1
                         self._flush_batch(batch)
-                        return
-        _write_message(client_out, msg, self._client_framing, self._out_lock)
+                        return False
+        return True
+
+    def _handle_server_message(self, msg: Any, client_out: IO[bytes]) -> None:
+        if isinstance(msg, list):
+            kept = [item for item in msg if self._process_server_item(item)]
+            if kept:
+                _write_message(client_out, kept, self._client_framing, self._out_lock)
+            return
+        if self._process_server_item(msg):
+            _write_message(client_out, msg, self._client_framing, self._out_lock)
 
     def _pump_server(self, child_stdout: IO[bytes], client_out: IO[bytes]) -> None:
         try:

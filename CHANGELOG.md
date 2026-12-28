@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-28
+
+### Added
+
+- Optional `read_state() -> tuple[str | None, str | None]` hook on `KillSwitchBackend` so every replica reports the current kill-switch reason and timestamp.
+- `sampling_observed` tally in `burn_in_report()`, plain-text reports, and Markdown reports.
+
+### Changed
+
+- MCP `sampling/createMessage` requests are now audited in all modes (`shadow`, `enforce`, and `live`), not only in `shadow` mode.
+- Common non-secret pagination/cursor keys (`page_token`, `next_page_token`, `continuation_token`, `cursor_token`, `sync_token`, etc.) are excluded from `is_sensitive_key()` while their values are still scanned for real secret patterns.
+
+### Fixed
+
+- `deny_args` now traverses custom objects that override `__repr__` (including Pydantic `BaseModel` and `attrs` classes) rather than skipping them.
+- `PolicyEngine` no longer holds a process-wide lock across `SpendLedgerBackend` calls; per-run spend uses per-run locking with rollback on daily rejection or backend failure.
+- `KillSwitch` clears stale cached backend reasons when a custom backend becomes inactive.
+- MCP server JSON-RPC batch arrays now audit pending tool responses and reassemble client batches instead of only filtering `sampling/createMessage`.
+
 ## [0.3.0] - 2026-12-28
 
 ### Breaking
@@ -112,6 +131,7 @@ Initial release.
 - CLI: `status`, `kill`, `resume`, `inspect`, `report`, `mcp-wrap`.
 
 [Unreleased]: https://github.com/braggsystems/shadowbrake/commits/main
+[0.3.1]: https://github.com/braggsystems/shadowbrake/releases/tag/v0.3.1
 [0.3.0]: https://github.com/braggsystems/shadowbrake/releases/tag/v0.3.0
 [0.2.0]: https://github.com/braggsystems/shadowbrake/commits/main
 [0.1.1]: https://github.com/braggsystems/shadowbrake/commits/main

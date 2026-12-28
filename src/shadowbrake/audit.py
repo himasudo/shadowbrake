@@ -328,6 +328,7 @@ def burn_in_report(path: str | os.PathLike[str]) -> dict[str, Any]:
     kill_blocks = 0
     live_writes = 0
     errors = 0
+    sampling_observed = 0
     estimated_cost = 0.0
     executed_cost = 0.0
     shadow_seen = False
@@ -376,6 +377,8 @@ def burn_in_report(path: str | os.PathLike[str]) -> dict[str, Any]:
                 elif outcome == "error":
                     errors += 1
                     executed_cost += cost
+                elif outcome == "sampling_observed":
+                    sampling_observed += 1
                 tool = row.get("tool")
                 bucket = _TOOL_FIELDS.get(outcome) if isinstance(outcome, str) else None
                 if tool and bucket:
@@ -425,6 +428,7 @@ def burn_in_report(path: str | os.PathLike[str]) -> dict[str, Any]:
         "policy_blocks": policy_blocks,
         "kill_blocks": kill_blocks,
         "errors": errors,
+        "sampling_observed": sampling_observed,
         "estimated_shadow_cost_usd": round(estimated_cost, 6),
         "executed_cost_usd": round(executed_cost, 6),
         "tools": dict(sorted(tools.items())),
@@ -454,10 +458,16 @@ def format_report(report: dict[str, Any]) -> str:
         f"Policy blocks:         {report['policy_blocks']}",
         f"Kill-switch blocks:    {report['kill_blocks']}",
         f"Tool errors:           {report.get('errors', 0)}",
-        "Estimated shadow cost: $" + format(report["estimated_shadow_cost_usd"], ".4f"),
-        "Executed cost:         $" + format(report["executed_cost_usd"], ".4f"),
-        f"Shadow burn-in:        {verdict}",
     ]
+    if report.get("sampling_observed"):
+        lines.append(f"Sampling observed:     {report['sampling_observed']}")
+    lines.extend(
+        [
+            "Estimated shadow cost: $" + format(report["estimated_shadow_cost_usd"], ".4f"),
+            "Executed cost:         $" + format(report["executed_cost_usd"], ".4f"),
+            f"Shadow burn-in:        {verdict}",
+        ]
+    )
     lines.extend(f"  - {reason}" for reason in report["burn_in_reasons"])
     return "\n".join(lines)
 
@@ -481,9 +491,15 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         ("Policy blocks", report["policy_blocks"]),
         ("Kill-switch blocks", report["kill_blocks"]),
         ("Tool errors", report.get("errors", 0)),
-        ("Estimated shadow cost", "$" + format(report["estimated_shadow_cost_usd"], ".4f")),
-        ("Executed cost", "$" + format(report["executed_cost_usd"], ".4f")),
     ]
+    if report.get("sampling_observed"):
+        rows.append(("Sampling observed", report["sampling_observed"]))
+    rows.extend(
+        [
+            ("Estimated shadow cost", "$" + format(report["estimated_shadow_cost_usd"], ".4f")),
+            ("Executed cost", "$" + format(report["executed_cost_usd"], ".4f")),
+        ]
+    )
     lines = [
         f"## Shadowbrake burn-in report: {verdict}",
         "",
